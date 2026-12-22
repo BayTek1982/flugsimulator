@@ -1,6 +1,6 @@
 // Kleiner Hintergrunddienst: speichert den Simulator, damit er als App startet und auch offline läuft.
 // Online wird immer die neueste Fassung geladen, der Speicher ist nur die Reserve.
-const CACHE = 'flugsimulator-v2';
+const CACHE = 'flugsimulator-v2-k22';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png',
   './vendor/three.min.js', './js/util.js', './js/gfx.js', './js/world.js', './js/world-terrain.js', './js/world-sky.js',
   './js/world-scenery.js', './js/physics.js', './js/failures.js',
