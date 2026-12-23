@@ -15,11 +15,11 @@
     },
     medium: {
       name: 'MITTEL', weather: 'cloudy', gates: true, coach: true,
-      cfg: { alphaProt: 0.012, bankLim: 60 * RAD, pitchLim: false, autoLevel: 0, rudderAssist: 0.6, sinkLimit: 6.0, fireLimit: 100 },
+      cfg: { alphaProt: 0.012, bankLim: 60 * RAD, pitchLim: false, autoLevel: 0, rudderAssist: 0.6, sinkLimit: 6.0, fireLimit: 100, structure: true },
     },
     hard: {
       name: 'SCHWER', weather: 'storm', gates: false, coach: false,
-      cfg: { alphaProt: null, bankLim: null, pitchLim: false, autoLevel: 0, rudderAssist: 0.2, sinkLimit: 5.6, fireLimit: 70 },
+      cfg: { alphaProt: null, bankLim: null, pitchLim: false, autoLevel: 0, rudderAssist: 0.2, sinkLimit: 5.6, fireLimit: 70, structure: true },
     },
   };
 
@@ -30,8 +30,9 @@
     ['A / D', 'Seitenruder links / rechts (am Boden: lenken)'],
     ['G', 'Fahrwerk ein-/ausfahren'],
     ['F / R', 'Landeklappen aus- / einfahren'],
-    ['Leertaste', 'Radbremsen (halten)'],
-    ['V', 'Ansicht: Cockpit / Außen'],
+    ['Leertaste', 'Bremsen (halten) – nach der Landung mit Schubumkehr'],
+    ['Q / E', 'im Cockpit nach links / rechts schauen (halten)'],
+    ['V', 'Ansicht: Cockpit / Außen / Vorbeiflug'],
     ['1 / 2', 'Feuerlöscher Triebwerk 1 / 2'],
     ['I', 'Triebwerk neu starten'],
     ['X', 'Fahrwerk-Notausfahren'],
@@ -40,13 +41,24 @@
     ['P · M · H', 'Pause · Ton · Hilfe'],
   ].map((k) => '<kbd>' + k[0] + '</kbd><span>' + k[1] + '</span>').join('');
 
+  const KEYS_TOUCH = [
+    ['Fenster', 'mit dem Finger ziehen = Steuerhorn: nach unten steigen, nach oben sinken, seitlich Kurve'],
+    ['SCHUB', 'Hebel nach oben = mehr Schub'],
+    ['◄ RUDER ►', 'Seitenruder, am Boden lenken'],
+    ['BREMSE', 'halten – nach der Landung mit Schubumkehr'],
+    ['KLAPPEN', 'zum Starten Stufe 1, zum Landen stufenweise bis VOLL'],
+    ['FEUER 1/2', 'Triebwerk löschen, wenn der Knopf leuchtet'],
+    ['ANSICHT', 'Cockpit / Außen / Vorbeiflug'],
+  ].map((k) => '<kbd>' + k[0] + '</kbd><span>' + k[1] + '</span>').join('');
+
   /* ---------- Zustand ---------- */
   const app = $('app'), view = $('view');
   let renderer, scene, camera, ac;
   let state = 'menu'; // menu | fly | ending | result
   let paused = false, helpOpen = false;
   let selDiff = 'easy', selScen = 'full', invert = false;
-  let extView = false;
+  let extView = false, flyBy = false, look = 0;
+  const fb = { p: new THREE.Vector3(), set: false, side: 1 };
   let frameNo = 0, last = 0;
   let m = null; // Mission
   const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
@@ -84,15 +96,15 @@
       bar.style.width = pct + '%';
     });
     Model.build(scene);
-    World.addParked(() => Model.makeParked());
+    World.addParked((k) => Model.makeParked(k));
     Cockpit.build(renderer);
-    World.setWeather('clear');
     ac = new Aircraft(World);
     Panel.init($('pfd'), $('nd'), $('eicas'));
     document.querySelectorAll('#gfxRow button').forEach((b) => b.classList.toggle('sel', b.dataset.gfx === GFX.chosen));
     $('gfxNow').textContent = GFX.chosen === 'auto' ? '(aktuell: ' + GFX.q.label + ')' : '';
-    $('keysMenu').innerHTML = KEYS_HTML;
-    $('keysHelp').innerHTML = KEYS_HTML;
+    loadSet();
+    World.setWeather(DIFF[selDiff].weather);
+    keysHtml();
     bindUI();
     showBest();
     // Flugzeug fürs Menü auf die Startbahn stellen
@@ -156,18 +168,46 @@
     });
   }
 
+  /** Auswahl im Menü merken (gilt auch nach dem Umstellen der Grafik) */
+  function saveSet() {
+    try {
+      localStorage.setItem('flugsim_set', JSON.stringify({ d: selDiff, s: selScen, i: invert }));
+    } catch (e) { /* egal */ }
+  }
+  function loadSet() {
+    let o = null;
+    try {
+      o = JSON.parse(localStorage.getItem('flugsim_set') || 'null');
+    } catch (e) { /* egal */ }
+    if (!o) return;
+    if (DIFF[o.d]) selDiff = o.d;
+    if (o.s === 'full' || o.s === 'approach') selScen = o.s;
+    invert = !!o.i;
+    $('optInvert').checked = invert;
+    document.querySelectorAll('.diff').forEach((x) => x.classList.toggle('sel', x.dataset.diff === selDiff));
+    document.querySelectorAll('#scenRow button').forEach((x) => x.classList.toggle('sel', x.dataset.scen === selScen));
+  }
+  function keysHtml() {
+    let h = invert ? KEYS_HTML.replace('↓ / ↑', '↑ / ↓') : KEYS_HTML;
+    if (touch) h = invert ? KEYS_TOUCH.replace('nach unten steigen, nach oben sinken', 'nach oben steigen, nach unten sinken') : KEYS_TOUCH;
+    $('keysMenu').innerHTML = h;
+    $('keysHelp').innerHTML = h;
+  }
+
   /* ---------- Bedienung ---------- */
   function bindUI() {
     document.querySelectorAll('.diff').forEach((b) => b.addEventListener('click', () => {
       selDiff = b.dataset.diff;
       document.querySelectorAll('.diff').forEach((x) => x.classList.toggle('sel', x === b));
       World.setWeather(DIFF[selDiff].weather);
+      saveSet();
     }));
     document.querySelectorAll('#scenRow button').forEach((b) => b.addEventListener('click', () => {
       selScen = b.dataset.scen;
       document.querySelectorAll('#scenRow button').forEach((x) => x.classList.toggle('sel', x === b));
+      saveSet();
     }));
-    $('optInvert').addEventListener('change', (e) => { invert = e.target.checked; });
+    $('optInvert').addEventListener('change', (e) => { invert = e.target.checked; keysHtml(); saveSet(); });
     document.querySelectorAll('#gfxRow button').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.gfx === GFX.chosen) return;
       GFX.setQuality(b.dataset.gfx);
@@ -188,22 +228,37 @@
     $('btnStart').addEventListener('click', () => { Snd.init(); startFlight(); });
     $('btnAgain').addEventListener('click', () => { Snd.init(); startFlight(); });
     $('btnMenu').addEventListener('click', toMenu);
-    $('btnResume').addEventListener('click', () => setPaused(false));
+    $('btnResume').addEventListener('click', () => { Snd.init(); setPaused(false); });
     $('btnRestart').addEventListener('click', () => { setPaused(false); startFlight(); });
     $('btnQuit').addEventListener('click', () => { setPaused(false); toMenu(); });
     $('btnHelpClose').addEventListener('click', () => setHelp(false));
-    $('bPause').addEventListener('click', () => setPaused(true));
-    $('bHelp').addEventListener('click', () => setHelp(true));
-    $('bView').addEventListener('click', toggleView);
-    $('bSound').addEventListener('click', toggleSound);
-    $('tabNd').addEventListener('click', () => {
+    const tap = (el, fn) => {
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button > 0) return;
+        e.preventDefault();
+        fn();
+      });
+      el.addEventListener('click', (e) => { if (e.detail === 0) fn(); }); // Tastatur
+    };
+    tap($('bPause'), () => setPaused(true));
+    tap($('bHelp'), () => setHelp(true));
+    tap($('bView'), toggleView);
+    tap($('bSound'), toggleSound);
+    tap($('tabNd'), () => {
       const on = $('panel').classList.toggle('nd');
       $('tabNd').textContent = on ? 'SYSTEME' : 'KARTE';
       Panel.resize();
       drawPanels(true);
     });
 
-    document.querySelectorAll('.cb[data-act]').forEach((b) => b.addEventListener('click', () => { Snd.init(); action(b.dataset.act); }));
+    document.querySelectorAll('.cb[data-act]').forEach((b) => tap(b, () => { Snd.init(); action(b.dataset.act); }));
+    if (touch) {
+      // ohne Tastatur: Tastennamen auf den Knöpfen weglassen
+      document.querySelectorAll('.cb small').forEach((el) => {
+        const t = el.textContent.split(' · ');
+        el.textContent = t.length > 1 ? t[0] : '';
+      });
+    }
     document.querySelectorAll('.cb[data-hold]').forEach((b) => {
       const k = b.dataset.hold;
       const on = (e) => { e.preventDefault(); hold[k] = true; b.classList.add('held'); try { b.setPointerCapture(e.pointerId); } catch (er) { /* egal */ } };
@@ -287,7 +342,7 @@
       if (k === 'h' && state === 'fly') return setHelp(!helpOpen);
       if (k === 'Enter' && (state === 'menu' || state === 'result')) {
         const el = document.activeElement;
-        if (el && el.tagName === 'BUTTON') return; // der Knopf löst selbst aus
+        if (el && /^(BUTTON|SUMMARY|INPUT|A)$/.test(el.tagName)) return; // das Bedienelement löst selbst aus
         Snd.init();
         return startFlight();
       }
@@ -314,8 +369,16 @@
     $('bSound').textContent = Snd.muted ? 'TON AUS' : 'TON AN';
   }
   function toggleView() {
-    extView = !extView;
+    // Reihenfolge: Cockpit -> Außen -> Vorbeiflug -> Cockpit
+    if (!extView) {
+      extView = true;
+      flyBy = false;
+    } else if (!flyBy) {
+      flyBy = true;
+      fb.set = false;
+    } else extView = flyBy = false;
     app.classList.toggle('ext', extView);
+    if (extView && flyBy) return;
     if (extView) camPos.copy(ac.pos).add(tmpV.set(-Math.sin(ac.hdg) * 34, 9, Math.cos(ac.hdg) * 34));
   }
   function setPaused(p) {
@@ -329,8 +392,9 @@
     helpOpen = h;
     $('help').classList.toggle('hidden', !h);
     if (state === 'fly') {
-      paused = h;
-      Snd.setActive(!h);
+      // liegt die Pause noch darunter, bleibt der Flug angehalten
+      paused = h || !$('pause').classList.contains('hidden');
+      Snd.setActive(!paused);
       last = performance.now();
     }
   }
@@ -371,7 +435,7 @@
         const n = ac.flapsTarget + (a === 'flapsDown' ? 1 : -1);
         if (n < 0 || n > 3) return;
         ac.setFlaps(n);
-        if (a === 'flapsDown' && ac.ias * KT > 215) toast('Vorsicht: Klappen erst unter 200 kt ausfahren.');
+        if (a === 'flapsDown' && ac.ias * KT > 200) toast('Vorsicht: Klappen erst unter 200 kt ausfahren – sonst können sie beschädigt werden.');
         break;
       }
       case 'fire1':
@@ -408,6 +472,7 @@
       case 'ack':
         m.masterWarn = false;
         m.masterT = 0;
+        m.bellAck = true;
         break;
     }
   }
@@ -430,7 +495,7 @@
       diff: selDiff, scen: selScen, D, t: 0, gateIdx: 0, hit: 0, missed: 0, stopT: 0,
       toastT: 0, alertT: 0, masterWarn: false, masterT: 0, cautT: 0, cracked: false, cracks: null,
       confirmFire: -1, confirmT: 0, wrongShut: false, maxAlt: 0, endKind: null, endT: 0, coachT: 0, lastCoach: '',
-      msgs: [], ils: null, blink: true, thunderQ: [],
+      msgs: [], ils: null, blink: true, thunderQ: [], trend: 0, lastIas: null, bellAck: false,
     };
     env.wind.copy(World.wind);
     env.turb = World.weather.turb;
@@ -457,7 +522,8 @@
       ac.time = 0;
     }
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    extView = false;
+    extView = flyBy = false;
+    look = 0;
     paused = false;
     helpOpen = false;
     shakeImp = 0;
@@ -504,9 +570,17 @@
     if (kind === 'crash') {
       Snd.play(ac.crash.cause === 'water' ? 'splash' : 'explosion');
       if (ac.crash.cause === 'water') Snd.play('bang');
-      flashRed = 1;
+      flashRed = 0.75;
       shakeImp = 3;
-      m.endT = 2.3;
+      m.endT = 3.4;
+      // Außenansicht der Unfallstelle
+      Model.explode(ac, ac.crash.cause === 'water');
+      extView = true;
+      flyBy = false;
+      app.classList.add('ext');
+      const fx = Math.sin(ac.hdg), fz = -Math.cos(ac.hdg);
+      camPos.set(ac.pos.x - fx * 62 - fz * 34, ac.pos.y + 16, ac.pos.z - fz * 62 + fx * 34);
+      camPos.y = Math.max(camPos.y, Math.max(0, World.heightAt(camPos.x, camPos.z)) + 6);
     } else if (kind === 'ditch') {
       Snd.play('splash');
       shakeImp = 1.5;
@@ -539,14 +613,23 @@
         terrain: ['Das Flugzeug ist mit dem Gelände kollidiert.', 'Halte genug Höhe. Rote Flächen im Navigationsdisplay sind höher als du – bei „HOCHZIEHEN!“ sofort ziehen und Vollschub geben.'],
         trees: ['Das Flugzeug ist in den Wald geraten.', 'Außerhalb der Landebahn nur auf freien Wiesen notlanden.'],
         water: ['Das Flugzeug ist ins Wasser gestürzt.', 'Eine Notwasserung gelingt nur flach, langsam, mit eingefahrenem Fahrwerk und waagerechten Flügeln.'],
+        overspeed: ['Das Flugzeug wurde im Sturzflug viel zu schnell und ist auseinandergebrochen.', 'Über 292 kt ertönt das Klackern der Warnung: sofort Schub raus und die Nase sanft anheben.'],
         building: ['Das Flugzeug ist mit einem Gebäude kollidiert.', 'Bleib beim Rollen auf der Bahn und halte Abstand zu Terminal und Tower.'],
         fire: ['Das Triebwerksfeuer wurde nicht rechtzeitig gelöscht – Explosion.', 'Bei Feueralarm sofort den Feuerlöscher des brennenden Triebwerks auslösen (Taste 1 oder 2).'],
       }[c] || ['Das Flugzeug wurde zerstört.', ''];
       lead = T[0];
       tip = T[1];
-      if (ac.stalled || (c === 'terrain' && ac.ias * KT < ac.stallSpeed() * KT + 8)) {
+      if (c === 'hard' && ac.crash.belly) lead = 'Du bist ohne Fahrwerk viel zu hart aufgesetzt (' + Math.round((ac.crash.sink || 0) * FT * 60) + ' ft/min) – der Rumpf ist gebrochen.';
+      if (c === 'building' && !World.surfaceAt(ac.pos.x, ac.pos.z).ap) tip = 'Halte über Ortschaften genug Höhe – mindestens 1000 ft über den Häusern.';
+      if (c === 'fire' && touch) tip = 'Bei Feueralarm sofort den leuchtenden Knopf FEUER 1 oder FEUER 2 drücken.';
+      if (ac.stalled || (c === 'terrain' && ac.airborne && !ac.landings.length && ac.ias * KT < ac.stallSpeed() * KT + 8)) {
         tip = 'Du warst zu langsam (Strömungsabriss). Bei der Warnung „ÜBERZOGEN“ sofort Nase senken und Vollschub geben. ' + tip;
       }
+    } else if (kind === 'aborted') {
+      title = 'START MISSGLÜCKT';
+      cls = 'bad';
+      lead = 'Das Fahrwerk ging ein, bevor das Flugzeug sicher in der Luft war – es ist auf den Bauch gesunken.';
+      tip = 'Erst abheben und steigen, dann das Fahrwerk einfahren.';
     } else if (kind === 'ditch') {
       title = 'NOTWASSERUNG GEGLÜCKT';
       cls = 'mid';
@@ -560,8 +643,8 @@
       const beside = !onRw && !!surf.ap;
       const group = ac.landings.filter((l) => l.t > lastL.t - 25);
       const td = group[0];
-      const sinkFpm = Math.round(td.sink * FT * 60);
       const maxSink = Math.max.apply(null, group.map((l) => l.sink));
+      const sinkFpm = Math.round(maxSink * FT * 60);
       let score = 0;
       if (atDest) score = 55;
       else if (onRw) score = fails.length ? 50 : 40;
@@ -579,6 +662,10 @@
       if (m.D.gates && m.hit + m.missed > 0) score += Math.round((5 * m.hit) / (m.hit + m.missed));
       else score += 5;
       if (!td.gearDown) score -= 15;
+      if (m.tail) {
+        score -= 10;
+        add('Heckaufsetzer', 'ja (−10 Punkte)');
+      }
       stars = score >= 88 ? 3 : score >= 70 ? 2 : 1;
       if (atDest) {
         title = stars === 3 ? 'PERFEKTE LANDUNG!' : 'LANDUNG GEGLÜCKT';
@@ -620,7 +707,7 @@
     add('Störungen', fails.length ? fails.join(', ') : 'keine');
     $('resTitle').textContent = title;
     $('resTitle').className = cls;
-    $('resStars').innerHTML = kind === 'crash' ? '' : '★'.repeat(stars) + '<s>' + '★'.repeat(3 - stars) + '</s>';
+    $('resStars').innerHTML = kind === 'crash' || kind === 'aborted' ? '' : '★'.repeat(stars) + '<s>' + '★'.repeat(3 - stars) + '</s>';
     $('resLead').textContent = lead;
     $('resStats').innerHTML = stats.map((s) => '<span>' + s[0] + '</span><span>' + s[1] + '</span>').join('');
     $('resTip').textContent = tip;
@@ -670,6 +757,12 @@
       if (ac.crash || ac.ditch) break;
     }
     m.t += dt;
+    {
+      // geglätteter Fahrttrend (hochgerechnet auf 10 s)
+      const k = ac.ias * KT;
+      if (m.lastIas != null && dt > 0) m.trend += ((k - m.lastIas) / dt * 10 - m.trend) * Math.min(1, dt * 0.9);
+      m.lastIas = k;
+    }
     m.maxAlt = Math.max(m.maxAlt, ac.pos.y);
     if (!ac.sys.pitot) {
       const tgt = 22 + 13 * Math.sin(m.t * 0.37);
@@ -724,6 +817,10 @@
     if (ac.hasFlown && ac.onGround && ac.landings.length && ac.gs < 1.3) {
       m.stopT += dt;
       if (m.stopT > 1.1) return endFlight('landed');
+    } else if (ac.onGround && !ac.landings.length && ac.gear[1] < 0.99 && ac.gs < 1.3) {
+      // beim Start das Fahrwerk zu früh eingefahren: Flugzeug liegt auf dem Bauch
+      m.stopT += dt;
+      if (m.stopT > 1.5) return endFlight('aborted');
     } else m.stopT = 0;
   }
 
@@ -731,6 +828,9 @@
     alertBanner(f.title, f.level);
     $('panel').classList.remove('nd');
     $('tabNd').textContent = 'KARTE';
+    Panel.resize();
+    drawPanels(true);
+    if (f.id === 'engfire') m.bellAck = false;
     if (f.level === 'warn') {
       m.masterWarn = true;
       m.masterT = 14;
@@ -768,8 +868,20 @@
   function handleEvents() {
     for (const ev of ac.events) {
       switch (ev.type) {
+        case 'tailStrike':
+          Snd.play('bang');
+          shakeImp = 1;
+          m.tail = true;
+          toast('Heckaufsetzer! Die Nase am Boden höchstens 10° anheben.', 4);
+          break;
+        case 'flapDamage':
+          Snd.play('bang');
+          shakeImp = 0.8;
+          alertBanner('KLAPPEN DURCH ZU HOHE FAHRT BESCHÄDIGT', 'caut');
+          break;
         case 'touchdown':
           Snd.play('touchdown', ev.rec.sink);
+          if (ev.rec.gearDown) Model.puff(ac, clamp(ev.rec.sink / 3, 0.2, 1));
           shakeImp = Math.max(shakeImp, clamp(ev.rec.sink / 3, 0.3, 2));
           break;
         case 'wheel':
@@ -842,27 +954,31 @@
       if (ac.gs > 2) return 'Gelandet! Schub raus und bremsen: ' + K('Leertaste halten', 'Knopf BREMSE halten');
       return '';
     }
-    const landing = dDest < 14500 || m.gateIdx >= 6;
+    const landing = dDest < 14500 || m.gateIdx >= 6 || (!ac.eng[0].running && !ac.eng[1].running);
     if (!landing) {
-      if (ra > 25 && ac.gearTarget === 1 && !ac.sys.emerGear && ac.airT > 3 && m.t < 150) return 'Fahrwerk einfahren: ' + K('G', 'Knopf FAHRWERK');
+      if (ra > 25 && ac.gearTarget === 1 && !ac.sys.emerGear && ac.sys.hyd && !ac.sys.gearJam && ac.airT > 3 && m.t < 150) return 'Fahrwerk einfahren: ' + K('G', 'Knopf FAHRWERK');
       if (kt > 150 && ac.flapsTarget > 0 && fl && ra > 120) return 'Klappen einfahren: ' + K('R', 'Knopf KLAPPEN ▲');
       if (m.gateIdx < 3) return 'Steigflug: Nase etwa 10° hoch' + (m.D.gates ? ', den grünen Toren folgen' : '');
       if (kt > 245) return 'Reiseflug: Schub auf etwa 45 % zurücknehmen (' + K('S', 'Schubhebel') + ')';
       return (m.D.gates ? 'Den Toren folgen' : 'Kurs halten') + ' · Höhe 3000 ft · Tempo etwa 220 kt';
     }
     // Landeanflug
+    if (!ac.eng[0].running && !ac.eng[1].running) {
+      if (ra < 15) return 'Sanft abfangen: ' + pullKey;
+      return 'Kein Schub! Nase leicht senken, etwa 140 kt halten und im Gleitflug zur Bahn' + (ac.gear[1] < 0.5 && dDest < 5000 ? ' · Fahrwerk nicht vergessen' : '');
+    }
     if (ra < 12 && ac.vs < 0) return 'Schub ganz raus (' + K('S', 'Schubhebel') + ') und sanft abfangen: ' + pullKey;
     if (kt > 200) return 'Landeanflug: Schub stark reduzieren (' + K('S', 'Schubhebel nach unten') + ') – Ziel 160 kt';
     if (fl && ac.flapsTarget < 1) return 'Klappen Stufe 1 ausfahren: ' + K('F', 'Knopf KLAPPEN ▼');
     if (dDest < 10500) {
       if (fl && ac.flapsTarget < 2 && kt < 190) return 'Klappen Stufe 2 ausfahren: ' + K('F', 'Knopf KLAPPEN ▼');
-      const gearDown = ac.gearTarget === 1 || ac.sys.emerGear;
+      const gearDown = ac.gear[1] > 0.99 || ac.sys.emerGear || (ac.gearTarget === 1 && ac.sys.hyd && !ac.sys.gearJam);
       if (!gearDown) return (ac.sys.hyd && !ac.sys.gearJam) ? 'Fahrwerk ausfahren: ' + K('G', 'Knopf FAHRWERK') : 'Fahrwerk per Notausfahren: ' + K('X', 'Knopf NOT-FAHRWERK');
       if (dDest < 7500 && fl && ac.flapsTarget < 3 && kt < 170) return 'Klappen voll ausfahren: ' + K('F', 'Knopf KLAPPEN ▼');
     }
     if (kt < ac.stallSpeed() * KT + 14) return 'Zu langsam! Mehr Schub geben (' + K('W', 'Schubhebel') + ')';
     if (m.ils && Math.abs(m.ils.gs) > 0.45 && m.ils.gsValid) return m.ils.gs > 0 ? 'Du bist zu hoch – Schub reduzieren, Nase etwas senken' : 'Du bist zu tief – Schub geben, Nase etwas anheben';
-    return 'Anflug mit ' + (fl ? '125' : '140') + ' kt · den violetten Rauten folgen · PAPI-Lichter links der Bahn: 2 weiß + 2 rot = perfekt';
+    return 'Anflug mit ' + (fl || ac.flaps > 2.5 ? '125' : '140') + ' kt · den violetten Rauten folgen · PAPI-Lichter links der Bahn: 2 weiß + 2 rot = perfekt';
   }
 
   /* ---------- HUD ---------- */
@@ -918,11 +1034,12 @@
 
   function updateChecklist() {
     const el = $('checklist');
-    const act = Failures.active;
+    const act = Failures.active.filter((x) => !(x.resolved && x.resolved()));
     if (!act.length || state !== 'fly') return el.classList.add('hidden');
-    const f = act[act.length - 1];
+    const f = act.find((x) => x.id === 'engfire' && ac.eng[x.eng].fire) || act[act.length - 1];
+    const ttl = f.titleNow ? f.titleNow() : f.title;
     const compact = view.clientHeight < 300;
-    let html = '<h4>' + (compact ? '' : 'CHECKLISTE: ') + f.title + '</h4>';
+    let html = '<h4>' + (compact ? '' : 'CHECKLISTE: ') + ttl + '</h4>';
     let steps = f.steps.map((s) => ({ text: typeof s.t === 'function' ? s.t() : s.t, done: s.done ? s.done() : null }));
     if (compact) steps = steps.filter((s) => s.done !== true).slice(0, 2);
     for (const s of steps) {
@@ -934,7 +1051,7 @@
       }
       html += '<div class="st ' + (done === true ? 'done' : done === false ? 'todo' : '') + '"><i>' + (done === true ? '✔' : done === false ? '▶' : '•') + '</i><span>' + text + '</span></div>';
     }
-    if (act.length > 1 && !compact) html += '<div class="more">Außerdem: ' + act.slice(0, -1).map((x) => x.name).join(' · ') + '</div>';
+    if (act.length > 1 && !compact) html += '<div class="more">Außerdem: ' + act.filter((x) => x !== f).map((x) => x.name).join(' · ') + '</div>';
     if (html !== m.clHtml) {
       m.clHtml = html;
       el.innerHTML = html;
@@ -958,7 +1075,7 @@
     $('cbAck').classList.toggle('need', m.masterWarn);
     const canRestart = ac.eng.some((e) => !e.running && !e.fire && !e.burnt && e.restartT <= 0 && !e.tried);
     $('cbRestart').classList.toggle('need', canRestart && ac.fuel > 0);
-    const needGear = (!ac.sys.hyd || ac.sys.gearJam) && !ac.sys.emerGear && (ac.gearTarget === 1 || m.destDist < 11000);
+    const needGear = (!ac.sys.hyd || ac.sys.gearJam) && !ac.sys.emerGear && !dn && (ac.gearTarget === 1 || m.destDist < 11000);
     $('cbEmerGear').classList.toggle('need', needGear);
     $('cbEmerGear').classList.toggle('on', ac.sys.emerGear);
     $('cbEmerPower').classList.toggle('need', !ac.sys.elec && !ac.sys.emerPower && ac.sys.emerPowerT <= 0);
@@ -1008,8 +1125,8 @@
       const want = 110;
       while (drops.length < want) drops.push({ x: Math.random(), y: Math.random(), l: 0.02 + Math.random() * 0.05, s: 0.6 + Math.random() * 0.8 });
       const v = clamp(ac.tas / 90, 0, 1.4);
-      g.strokeStyle = 'rgba(205,222,240,0.34)';
-      g.lineWidth = 1.2;
+      g.strokeStyle = 'rgba(205,218,232,0.17)';
+      g.lineWidth = 0.9;
       g.beginPath();
       for (const d of drops) {
         // am Boden: von oben nach unten, im Flug: strahlenförmig vom Fluchtpunkt
@@ -1049,7 +1166,7 @@
 
   /* ---------- Kamera ---------- */
   function updateCamera(dt) {
-    setCamMode(state !== 'menu' && !extView ? 'cockpit' : 'free');
+    setCamMode(state === 'menu' ? 'free' : !extView ? 'cockpit' : flyBy ? 'fly' : 'free');
     shakeQ.identity();
     if (state === 'menu') {
       // langsame Kamerafahrt um das eigene Flugzeug auf der Startbahn
@@ -1064,7 +1181,28 @@
     if (ac.stallWarn && !ac.onGround) sh += 0.006;
     sh += clamp(ac.gust.length() * 0.0005, 0, 0.004);
     if (ac.eng[0].fire || ac.eng[1].fire) sh += 0.0012;
-    if (extView) {
+    if (ac.crash) {
+      camera.position.copy(camPos);
+      camera.lookAt(ac.pos.x, ac.pos.y + 5, ac.pos.z);
+    } else if (extView && flyBy) {
+      // feste Kamera vor dem Flugzeug, die es beim Vorbeiflug verfolgt
+      const d = fb.set ? fb.p.distanceTo(ac.pos) : 1e9, sp = ac.gs;
+      tmpV.copy(ac.pos).sub(fb.p);
+      const gone = fb.set && tmpV.x * ac.vel.x + tmpV.z * ac.vel.z > 0 && d > 90 + sp * 3.2;
+      if (!fb.set || gone || d > 900) {
+        const l = Math.max(1, sp), fx = sp > 5 ? ac.vel.x / l : Math.sin(ac.hdg), fz = sp > 5 ? ac.vel.z / l : -Math.cos(ac.hdg);
+        const ahead = 34 + sp * 3.6, off = ac.ra < 60 ? 38 : 26 + Math.random() * 22;
+        fb.side = -fb.side;
+        fb.p.set(ac.pos.x + fx * ahead - fz * off * fb.side, ac.pos.y + ac.vel.y * 3.4 + (ac.ra < 60 ? 0 : (Math.random() - 0.35) * 22), ac.pos.z + fz * ahead + fx * off * fb.side);
+        const gh = Math.max(0, World.heightAt(fb.p.x, fb.p.z)) + 2.6;
+        if (ac.ra < 60 || fb.p.y < gh) fb.p.y = Math.max(gh, ac.ra < 60 ? gh : fb.p.y);
+        fb.set = true;
+      }
+      camera.position.copy(fb.p);
+      camera.lookAt(ac.pos.x, ac.pos.y + 0.6, ac.pos.z);
+      camera.fov = clamp(2 * Math.atan(21 / Math.max(20, fb.p.distanceTo(ac.pos))) * DEG, 7, 48);
+      camera.updateProjectionMatrix();
+    } else if (extView) {
       const fx = Math.sin(ac.hdg), fz = -Math.cos(ac.hdg);
       tmpV.set(ac.pos.x - fx * 34, ac.pos.y + 8.5, ac.pos.z - fz * 34);
       const gh = Math.max(0, World.heightAt(tmpV.x, tmpV.z)) + 2.5;
@@ -1073,15 +1211,27 @@
       camera.position.copy(camPos);
       camera.lookAt(ac.pos.x + fx * 14, ac.pos.y + 2, ac.pos.z + fz * 14);
     } else {
-      tmpV.set(-0.45, 1.15, -8.6).applyQuaternion(ac.quat);
+      tmpV.set(-0.45, 0.8, -10.2).applyQuaternion(ac.quat);
       camera.position.copy(ac.pos).add(tmpV);
-      camera.quaternion.copy(ac.quat);
+      const want = state === 'fly' && !paused ? (keys.q ? 1 : 0) - (keys.e ? 1 : 0) : 0;
+      look += ((want > 0 ? 1.02 : want * 0.72) - look) * Math.min(1, dt * 7);
+      if (Math.abs(look) < 0.002) look = 0;
+      camera.quaternion.copy(ac.quat).multiply(shakeQ.setFromAxisAngle(tmpV.set(0, 1, 0), look));
     }
     if (sh > 0) {
       tmpE.set((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh * 0.6, (Math.random() - 0.5) * sh * 0.8);
-      shakeQ.setFromEuler(tmpE);
-      camera.quaternion.multiply(shakeQ);
+      tmpQ.setFromEuler(tmpE);
+      camera.quaternion.multiply(tmpQ);
+      shakeQ.multiply(tmpQ);
     }
+  }
+
+  /** Geschwindigkeitsmarken am Fahrtmesser */
+  function speedBugs() {
+    if (!ac.hasFlown) return [{ v: 112, t: 'V1' }, { v: 120, t: 'VR' }];
+    if (m.t < 120 && m.scen === 'full' && ac.ra < 450 && ac.vs > 0) return [{ v: 130, t: 'V2' }];
+    if (ac.flapsTarget > 0 && !ac.onGround) return [{ v: ac.stallSpeed() * KT * 1.34, t: 'REF', c: '#ff5cf0' }];
+    return [];
   }
 
   function drawPanels(all) {
@@ -1095,6 +1245,7 @@
       wpBrg: m.wpBrg, gates: World.gates, gateIdx: m.gateIdx, dest: World.dest, destDist: m.destDist,
       ndRange: m.destDist != null && m.destDist < 9000 ? 6000 : 12000,
       wind: env.wind,
+      iasTrend: m.trend, bugs: speedBugs(),
     };
     if (all) Panel.drawAll(st);
     else Panel.draw(st, frameNo);
@@ -1111,6 +1262,7 @@
       slowT += dt;
       if (slowT > 2.5 && pixelRatio > 0.75) {
         pixelRatio = pixelRatio > 1.5 ? 1.5 : pixelRatio > 1 ? 1 : 0.75;
+        if (World.forest) World.forest.R = Math.max(450, World.forest.R * 0.82); // auch weniger Bäume
         slowT = 0;
         resize();
       }
@@ -1150,8 +1302,8 @@
     // Blitz / roter Einschlag
     const fl = $('flash');
     if (flashRed > 0) {
-      flashRed = Math.max(0, flashRed - dt * 0.55);
-      fl.style.background = '#ff3b1f';
+      flashRed = Math.max(0, flashRed - dt * 1.6);
+      fl.style.background = '#ffd9a8';
       fl.style.opacity = Math.min(0.85, flashRed);
     } else if (World.flash > 0 && state !== 'menu') {
       fl.style.background = '#eaf2ff';
@@ -1171,7 +1323,7 @@
         $('thrFill').style.height = t * 100 + '%';
         $('thrVal').textContent = Math.round(t * 100) + '%';
       }
-      Snd.update(dt, { ac, warn: Warn.w, masterWarn: m.masterWarn, rainOn: World.weather.rain > 0 });
+      Snd.update(dt, { ac, warn: Warn.w, masterWarn: m.masterWarn, bell: !m.bellAck, rainOn: World.weather.rain > 0, ext: extView, dist: extView ? camera.position.distanceTo(ac.pos) : 0 });
     }
     if (inFlight) drawFx(paused ? 0 : dt);
   }
@@ -1182,6 +1334,7 @@
     get m() { return m; },
     get state() { return state; },
     get ready() { return ready; },
+    get gl() { return renderer; },
     ctl, env, keys,
     start(diff, scen) {
       selDiff = diff || 'easy';
@@ -1198,7 +1351,7 @@
       if (state === 'fly') {
         m.msgs = Failures.messages(ac, Warn.w);
         updateHud(dt);
-        Snd.update(dt, { ac, warn: Warn.w, masterWarn: m.masterWarn, rainOn: World.weather.rain > 0 });
+        Snd.update(dt, { ac, warn: Warn.w, masterWarn: m.masterWarn, bell: !m.bellAck, rainOn: World.weather.rain > 0, ext: extView, dist: extView ? camera.position.distanceTo(ac.pos) : 0 });
       }
       return state;
     },
